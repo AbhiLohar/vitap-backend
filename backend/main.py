@@ -137,7 +137,7 @@ async def login(username: str = Form(...), password: str = Form(...)):
 @app.post("/verify-otp")
 async def verify_otp(username: str = Form(...), otp: str = Form(...)):
     user_tag = f"{username[:4]}****" if len(username) >= 4 else username
-    clean_otp = str(otp).strip()
+    clean_otp = re.sub(r"\s+", "", str(otp or ""))
     log_auth(f"Verify OTP request for user {user_tag} (otp length={len(clean_otp)})")
     
     session = get_session(username)
@@ -189,7 +189,7 @@ async def resend_otp(username: str = Form(...)):
         if status == "success":
             return {
                 "status": "success",
-                "detail": detail or "A fresh 6-digit OTP has been sent to your registered email."
+                "detail": detail or "A fresh verification code has been sent to your registered email."
             }
         elif status == "otp_expired":
             return {
@@ -619,13 +619,13 @@ async def app_version():
         except Exception:
             pass
     return {
-        "version": "1.1.2",
-        "versionCode": 13,
-        "title": "Version 1.1.2 - Outing Fix, Mess Menu, Clear Errors & Contrast Polish",
-        "notes": "• Fixed Outing Application & Rejection Reasons: Improved VTOP form scraping, spacing-safe time/place matching, JS/HTML error extraction, and session retry\n• Fixed Mess Menu Excel Parser: Eliminated MESS TIMINGS legend shifts, cross-day leakage, duplicate cycles, and leaked instruction rows\n• Clear Plain-English Errors: Replaced technical codes/exceptions with understandable error messages across all screens & updates\n• UI Contrast Overhaul: Fixed unreadable dark-navy course codes, totals, badges, and buttons across Light, Dark, Nightfall & Sakura themes",
-        "apkUrl": "https://github.com/AbhiLohar/vitap-backend/releases/download/v1.1.2/app-release.apk",
-        "releaseUrl": "https://github.com/AbhiLohar/vitap-backend/releases/tag/v1.1.2",
-        "publishedAt": "2026-11-28T18:00:00Z"
+        "version": "1.1.3",
+        "versionCode": 14,
+        "title": "Version 1.1.3 - Text & Symbol OTP + Quick Copy/Paste",
+        "notes": "• New VTOP OTP Format Support: Accepts mixed uppercase/lowercase letters, digits, and special characters (like f=mMM$?M4p)\n• Easy Copy & Paste: Copy directly from your VTOP email (even with spaces) and tap 1-tap Paste Code, Copy, or Clear\n• Auto-Clipboard Detection: Automatically detects copied VTOP codes when switching back from your email app\n• Backend OTP Parsing Fix: Normalizes whitespace safely while preserving case sensitivity and symbols",
+        "apkUrl": "https://github.com/AbhiLohar/vitap-backend/releases/download/v1.1.3/app-release.apk",
+        "releaseUrl": "https://github.com/AbhiLohar/vitap-backend/releases/tag/v1.1.3",
+        "publishedAt": "2026-12-06T18:15:00Z"
     }
 
 

@@ -12,11 +12,12 @@ class _ShakeCurve extends Curve {
 
   @override
   double transform(double t) {
-    return sin(t * pi * 4); // 4 oscillations
+    return sin(t * pi * 4);
   }
 }
 
-/// Premium dark-mode cybersecurity / fintech OTP authentication dialog
+/// Cyber / fintech OTP verification dialog supporting VTOP alphanumeric + symbol codes
+/// (e.g. `f=mMM$?M4p`) with 1-tap copy/paste and lifecycle clipboard detection.
 class CyberOtpDialog extends StatefulWidget {
   final String title;
   final String subtitle;
@@ -28,32 +29,77 @@ class CyberOtpDialog extends StatefulWidget {
 
   const CyberOtpDialog({
     super.key,
-    this.title = "Enter your code",
-    this.subtitle = "We sent a 6-digit code to verify your session.",
+    this.title = "Enter verification code",
+    this.subtitle = "We sent a verification code to verify your session.",
     this.accountTag,
     this.onVerify,
     this.onResend,
     this.onCancel,
-    this.autoSubmit = true,
+    this.autoSubmit = false,
   });
+
+  /// Normalize copied or typed OTP text: strip whitespace while preserving
+  /// case sensitivity and special symbols (such as `=`, `$`, `?`).
+  static String normalizeOtp(String raw) {
+    return raw.trim().replaceAll(RegExp(r'\s+'), '');
+  }
+
+  /// Extract a likely VTOP OTP token from raw clipboard text.
+  /// Handles spaced email formats like `"f = m M M $ ? M 4 p"`, compact tokens
+  /// like `"f=mMM$?M4p"`, and multi-line email snippets containing an OTP line.
+  static String? extractClipboardCandidate(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+
+    // Inspect each line cleanly so selecting around the email box still isolates the OTP
+    final lines = trimmed.split(RegExp(r'[\r\n]+'));
+    for (final line in lines) {
+      final candidateLine = line.trim();
+      if (candidateLine.isEmpty) continue;
+      final lower = candidateLine.toLowerCase();
+      if (lower.contains('http://') || lower.contains('https://') || lower.contains('://')) {
+        continue;
+      }
+
+      // 1. Spaced single characters copied directly from email (e.g. "f = m M M $ ? M 4 p")
+      final spacedSingleCharRe = RegExp(r'^[\x21-\x7E](?:\s+[\x21-\x7E]){3,23}$');
+      if (spacedSingleCharRe.hasMatch(candidateLine)) {
+        final joined = candidateLine.replaceAll(RegExp(r'\s+'), '');
+        if (joined.length >= 4 && joined.length <= 24) {
+          return joined;
+        }
+      }
+
+      // 2. Single non-whitespace printable ASCII token (e.g. "f=mMM$?M4p" or "123456")
+      final compactRe = RegExp(r'^[\x21-\x7E]{4,24}$');
+      if (compactRe.hasMatch(candidateLine)) {
+        // Avoid auto-suggesting plain English header words like "Expires" or "Regards,"
+        final hasMixedOrSymbolOrDigit =
+            RegExp(r'[0-9=!\$?@#%&*+\-_~^]').hasMatch(candidateLine) ||
+            (RegExp(r'[A-Z]').hasMatch(candidateLine) && RegExp(r'[a-z]').hasMatch(candidateLine));
+        if (hasMixedOrSymbolOrDigit) {
+          return candidateLine;
+        }
+      }
+    }
+    return null;
+  }
 
   @override
   State<CyberOtpDialog> createState() => _CyberOtpDialogState();
 }
 
 class _CyberOtpDialogState extends State<CyberOtpDialog>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   final TextEditingController _otpController = TextEditingController();
   final FocusNode _focusNode = FocusNode();
 
   late AnimationController _shakeController;
   late Animation<double> _shakeAnimation;
 
-  late AnimationController _cursorController;
-  late Animation<double> _cursorOpacity;
-
   bool _isLoading = false;
   String? _errorMessage;
+  String? _infoMessage;
   int _resendCountdown = 30;
   Timer? _resendTimer;
   bool _canResend = false;
@@ -63,8 +109,8 @@ class _CyberOtpDialogState extends State<CyberOtpDialog>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
 
-    // Shake animation for error feedback
     _shakeController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 400),
@@ -73,30 +119,25 @@ class _CyberOtpDialogState extends State<CyberOtpDialog>
       CurvedAnimation(parent: _shakeController, curve: const _ShakeCurve()),
     );
 
-    // Blinking neon cursor animation
-    _cursorController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 500),
-    )..repeat(reverse: true);
-    _cursorOpacity = Tween<double>(begin: 0.0, end: 1.0).animate(
-      CurvedAnimation(parent: _cursorController, curve: Curves.easeInOut),
-    );
-
-    // Start resend countdown
     _startResendTimer();
-
-    // Check clipboard for 6-digit OTP
     _checkClipboard();
 
     _focusNode.addListener(_onFocusChanged);
     _otpController.addListener(_onTextChanged);
 
-    // Request keyboard focus and trigger Android IME number pad after frame render
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _showKeyboard();
       }
     });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Refresh clipboard automatically when user switches back from Gmail/Mail app
+    if (state == AppLifecycleState.resumed && mounted) {
+      _checkClipboard();
+    }
   }
 
   void _onFocusChanged() {
@@ -117,12 +158,12 @@ class _CyberOtpDialogState extends State<CyberOtpDialog>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _focusNode.removeListener(_onFocusChanged);
     _otpController.removeListener(_onTextChanged);
     _otpController.dispose();
     _focusNode.dispose();
     _shakeController.dispose();
-    _cursorController.dispose();
     _resendTimer?.cancel();
     super.dispose();
   }
@@ -156,41 +197,102 @@ class _CyberOtpDialogState extends State<CyberOtpDialog>
   Future<void> _checkClipboard() async {
     try {
       final data = await Clipboard.getData(Clipboard.kTextPlain);
-      final text = data?.text?.trim() ?? '';
-      final digits = text.replaceAll(RegExp(r'\D'), '');
-      if (digits.length == 6 && mounted) {
+      final text = data?.text ?? '';
+      final candidate = CyberOtpDialog.extractClipboardCandidate(text);
+      if (candidate != null && candidate.isNotEmpty && mounted) {
         setState(() {
           _hasClipboardCode = true;
-          _clipboardCandidate = digits;
+          _clipboardCandidate = candidate;
         });
       }
     } catch (_) {}
   }
 
-  void _pasteClipboardCode() {
-    if (_clipboardCandidate != null && _clipboardCandidate!.length == 6) {
-      _otpController.text = _clipboardCandidate!;
-      setState(() {
-        _hasClipboardCode = false;
-      });
+  void _applyPastedText(String pasted) {
+    _otpController.value = TextEditingValue(
+      text: pasted,
+      selection: TextSelection.collapsed(offset: pasted.length),
+    );
+    setState(() {
+      _hasClipboardCode = false;
+      _errorMessage = null;
+      _infoMessage = "Code pasted — verify or tap Verify Code";
+    });
+    HapticFeedback.selectionClick();
+  }
+
+  Future<void> _pasteFromClipboard() async {
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      final raw = data?.text ?? '';
+      final smart = CyberOtpDialog.extractClipboardCandidate(raw);
+      final normalized = smart ?? CyberOtpDialog.normalizeOtp(raw);
+
+      if (normalized.isEmpty) {
+        if (mounted) {
+          setState(() {
+            _infoMessage = null;
+            _errorMessage = "Clipboard is empty. Copy the code from your email and tap Paste again.";
+          });
+        }
+        return;
+      }
+
+      final clamped = normalized.length > 32 ? normalized.substring(0, 32) : normalized;
+      if (mounted) {
+        _applyPastedText(clamped);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = "Could not read from clipboard. You can long-press the box and tap Paste.";
+        });
+      }
     }
   }
 
-  void _onTextChanged() {
-    if (_errorMessage != null) {
-      setState(() => _errorMessage = null);
-    }
-    setState(() {}); // Rebuild to update individual segmented boxes
+  Future<void> _copyToClipboard() async {
+    final code = CyberOtpDialog.normalizeOtp(_otpController.text);
+    if (code.isEmpty) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: code));
+      if (mounted) {
+        setState(() {
+          _errorMessage = null;
+          _infoMessage = "Code copied to clipboard";
+        });
+        HapticFeedback.selectionClick();
+      }
+    } catch (_) {}
+  }
 
-    if (_otpController.text.length == 6 && widget.autoSubmit && !_isLoading) {
-      _handleVerify();
+  void _clearCode() {
+    _otpController.clear();
+    setState(() {
+      _errorMessage = null;
+      _infoMessage = null;
+    });
+    _showKeyboard();
+  }
+
+  void _onTextChanged() {
+    if (_errorMessage != null || _infoMessage != null) {
+      setState(() {
+        _errorMessage = null;
+        _infoMessage = null;
+      });
+    } else {
+      setState(() {});
     }
   }
 
   Future<void> _handleVerify() async {
-    final code = _otpController.text.trim();
-    if (code.length != 6) {
-      setState(() => _errorMessage = "Please enter the complete 6-digit code");
+    final code = CyberOtpDialog.normalizeOtp(_otpController.text);
+    if (code.length < 4) {
+      setState(() {
+        _infoMessage = null;
+        _errorMessage = "Please enter or paste the complete verification code from your email.";
+      });
       _shakeController.forward(from: 0.0);
       return;
     }
@@ -198,9 +300,9 @@ class _CyberOtpDialogState extends State<CyberOtpDialog>
     setState(() {
       _isLoading = true;
       _errorMessage = null;
+      _infoMessage = null;
     });
 
-    // If caller provided onVerify callback
     if (widget.onVerify != null) {
       try {
         final error = await widget.onVerify!(code);
@@ -213,7 +315,6 @@ class _CyberOtpDialogState extends State<CyberOtpDialog>
           _shakeController.forward(from: 0.0);
           HapticFeedback.mediumImpact();
         } else {
-          // Success handled by caller
           setState(() => _isLoading = false);
         }
       } catch (e) {
@@ -229,7 +330,6 @@ class _CyberOtpDialogState extends State<CyberOtpDialog>
         HapticFeedback.heavyImpact();
       }
     } else {
-      // Return-value mode for showReAuthOtpDialog
       Navigator.of(context).pop(code);
     }
   }
@@ -240,6 +340,7 @@ class _CyberOtpDialogState extends State<CyberOtpDialog>
     setState(() {
       _isLoading = true;
       _errorMessage = null;
+      _infoMessage = null;
     });
 
     if (widget.onResend != null) {
@@ -260,7 +361,7 @@ class _CyberOtpDialogState extends State<CyberOtpDialog>
                 children: [
                   Icon(Icons.check_circle_outline, color: Color(0xFF38BDF8), size: 20),
                   SizedBox(width: 10),
-                  Text("A new 6-digit code has been sent"),
+                  Expanded(child: Text("A fresh verification code has been sent")),
                 ],
               ),
             ),
@@ -270,7 +371,7 @@ class _CyberOtpDialogState extends State<CyberOtpDialog>
         if (!mounted) return;
         setState(() {
           _isLoading = false;
-          _errorMessage = "Failed to resend code. Please try again.";
+          _errorMessage = "Could not resend code. Please try again.";
         });
       }
     } else {
@@ -282,7 +383,7 @@ class _CyberOtpDialogState extends State<CyberOtpDialog>
   @override
   Widget build(BuildContext context) {
     final currentCode = _otpController.text;
-    final activeIndex = currentCode.length.clamp(0, 5);
+    final hasText = currentCode.isNotEmpty;
 
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
@@ -308,7 +409,13 @@ class _CyberOtpDialogState extends State<CyberOtpDialog>
     final badgeTextColor = isDark ? const Color(0xFFA0AEC0) : const Color(0xFF475569);
     final hintColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
     final tipColor = isDark ? const Color(0xFF7D8A9E) : const Color(0xFF64748B);
-    final dividerColor = isDark ? const Color(0xFF475569) : const Color(0xFFCBD5E1);
+    final fieldBg = isDark ? const Color(0xFF141923) : const Color(0xFFF8FAFC);
+    final fieldBorder = _errorMessage != null
+        ? const Color(0xFFEF4444)
+        : _focusNode.hasFocus
+            ? focusGlowColor
+            : (isDark ? const Color(0xFF262C38) : const Color(0xFFCBD5E1));
+    final inputTextColor = isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
 
     return Dialog(
       backgroundColor: Colors.transparent,
@@ -333,422 +440,446 @@ class _CyberOtpDialogState extends State<CyberOtpDialog>
                 padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
                 decoration: BoxDecoration(
                   color: cardBg,
-                  borderRadius: BorderRadius.circular(28),
-                  border: Border.all(
-                    color: cardBorder,
-                    width: 1.2,
-                  ),
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: cardBorder, width: 1.5),
                   boxShadow: [
                     BoxShadow(
-                      color: isDark ? Colors.black.withValues(alpha: 0.7) : Colors.black.withValues(alpha: 0.12),
-                      blurRadius: 36,
+                      color: isDark
+                          ? Colors.black.withValues(alpha: 0.7)
+                          : Colors.black.withValues(alpha: 0.12),
+                      blurRadius: 40,
                       spreadRadius: 4,
-                      offset: const Offset(0, 14),
+                      offset: const Offset(0, 12),
                     ),
                     BoxShadow(
                       color: focusGlowColor.withValues(alpha: isDark ? 0.08 : 0.04),
-                      blurRadius: 28,
+                      blurRadius: 24,
                       spreadRadius: 2,
                     ),
                   ],
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                      // Sub-header: Security Check Badge
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                        decoration: BoxDecoration(
-                          color: badgeBg,
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: badgeBorder),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.verified_user_outlined,
-                              size: 13,
-                              color: focusGlowColor,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              "SECURITY CHECK",
-                              style: GoogleFonts.inter(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 2.0,
-                                color: badgeTextColor,
-                              ),
-                            ),
-                          ],
-                        ),
+                    // SECURITY CHECK badge
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: badgeBg,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: badgeBorder, width: 1),
                       ),
-                      const SizedBox(height: 16),
-
-                      // Title: Enter your code
-                      Text(
-                        widget.title,
-                        textAlign: TextAlign.center,
-                        style: GoogleFonts.inter(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800,
-                          color: titleColor,
-                          letterSpacing: -0.3,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-
-                      // Subtitle
-                      Text(
-                        widget.accountTag != null
-                            ? "We sent a 6-digit code to verify ${widget.accountTag}."
-                            : widget.subtitle,
-                        textAlign: TextAlign.center,
-                        style: GoogleFonts.inter(
-                          fontSize: 13,
-                          height: 1.4,
-                          color: subtitleColor,
-                        ),
-                      ),
-                      const SizedBox(height: 28),
-
-                      // Segmented 6-digit inputs with overlay interactive TextField
-                      LayoutBuilder(
-                        builder: (context, constraints) {
-                          // 4 gaps of 6px (24px) + middle divider (10px + 16px margins = 26px) = 50px fixed width
-                          final totalAvailable = constraints.maxWidth;
-                          final boxWidth = ((totalAvailable - 52) / 6).floorToDouble().clamp(28.0, 46.0);
-                          final boxHeight = (boxWidth * 1.25).clamp(36.0, 58.0);
-
-                          return SizedBox(
-                            height: boxHeight,
-                            child: Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                // Visual digit boxes underneath (IgnorePointer lets touches reach TextField)
-                                IgnorePointer(
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      // Left 3 digits
-                                      for (int i = 0; i < 3; i++) ...[
-                                        _buildDigitBox(
-                                          index: i,
-                                          currentCode: currentCode,
-                                          activeIndex: activeIndex,
-                                          width: boxWidth,
-                                          height: boxHeight,
-                                          isDark: isDark,
-                                          accentColor: focusGlowColor,
-                                          isDefaultTheme: isDefaultPrimary,
-                                        ),
-                                        if (i < 2) const SizedBox(width: 6),
-                                      ],
-
-                                      // Middle divider hyphen (matching the reference design)
-                                      Container(
-                                        width: 10,
-                                        height: 2.5,
-                                        margin: const EdgeInsets.symmetric(horizontal: 8),
-                                        decoration: BoxDecoration(
-                                          color: dividerColor,
-                                          borderRadius: BorderRadius.circular(2),
-                                        ),
-                                      ),
-
-                                      // Right 3 digits
-                                      for (int i = 3; i < 6; i++) ...[
-                                        _buildDigitBox(
-                                          index: i,
-                                          currentCode: currentCode,
-                                          activeIndex: activeIndex,
-                                          width: boxWidth,
-                                          height: boxHeight,
-                                          isDark: isDark,
-                                          accentColor: focusGlowColor,
-                                          isDefaultTheme: isDefaultPrimary,
-                                        ),
-                                        if (i < 5) const SizedBox(width: 6),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-
-                                // Real interactive TextField spanning the entire segmented inputs area
-                                Positioned.fill(
-                                  child: TextField(
-                                    controller: _otpController,
-                                    focusNode: _focusNode,
-                                    keyboardType: const TextInputType.numberWithOptions(
-                                      decimal: false,
-                                      signed: false,
-                                    ),
-                                    autofocus: true,
-                                    showCursor: false,
-                                    cursorWidth: 0,
-                                    cursorHeight: 0,
-                                    cursorColor: Colors.transparent,
-                                    enableInteractiveSelection: true,
-                                    style: const TextStyle(
-                                      color: Colors.transparent,
-                                      fontSize: 1,
-                                    ),
-                                    decoration: const InputDecoration(
-                                      border: InputBorder.none,
-                                      enabledBorder: InputBorder.none,
-                                      focusedBorder: InputBorder.none,
-                                      errorBorder: InputBorder.none,
-                                      disabledBorder: InputBorder.none,
-                                      filled: false,
-                                      counterText: "",
-                                      contentPadding: EdgeInsets.zero,
-                                    ),
-                                    inputFormatters: [
-                                      FilteringTextInputFormatter.digitsOnly,
-                                      LengthLimitingTextInputFormatter(6),
-                                    ],
-                                    onTap: _showKeyboard,
-                                    onSubmitted: (_) => _handleVerify(),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                      const SizedBox(height: 20),
-
-                      // Helper hint: Enter the 6-digit code
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          Container(
-                            width: 5,
-                            height: 5,
-                            decoration: BoxDecoration(
-                              color: hintColor,
-                              shape: BoxShape.circle,
-                            ),
+                          Icon(
+                            Icons.verified_user_outlined,
+                            size: 13,
+                            color: focusGlowColor,
                           ),
                           const SizedBox(width: 6),
                           Text(
-                            "Enter the 6-digit code",
+                            "SECURITY CHECK",
                             style: GoogleFonts.inter(
-                              fontSize: 12,
-                              color: hintColor,
-                              fontWeight: FontWeight.w500,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 2.0,
+                              color: badgeTextColor,
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 4),
+                    ),
+                    const SizedBox(height: 16),
 
-                      // Tip: paste to fill every box at once
-                      Text(
-                        "Tip: paste to fill every box at once.",
-                        style: GoogleFonts.inter(
-                          fontSize: 11.5,
-                          color: tipColor,
-                          fontStyle: FontStyle.italic,
-                        ),
+                    // Title
+                    Text(
+                      widget.title,
+                      textAlign: TextAlign.center,
+                      style: GoogleFonts.inter(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                        color: titleColor,
+                        letterSpacing: -0.3,
                       ),
+                    ),
+                    const SizedBox(height: 8),
 
-                      // Quick 1-tap paste button if clipboard has 6 digits
-                      if (_hasClipboardCode) ...[
-                        const SizedBox(height: 12),
-                        InkWell(
-                          onTap: _pasteClipboardCode,
-                          borderRadius: BorderRadius.circular(16),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                            decoration: BoxDecoration(
-                              color: focusGlowColor.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(
-                                color: focusGlowColor.withValues(alpha: 0.3),
-                              ),
+                    // Subtitle
+                    Text(
+                      widget.accountTag != null
+                          ? "Enter or paste the verification code sent to ${widget.accountTag}."
+                          : widget.subtitle,
+                      textAlign: TextAlign.center,
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        height: 1.4,
+                        color: subtitleColor,
+                      ),
+                    ),
+                    const SizedBox(height: 22),
+
+                    // Visible monospace text + symbol OTP input box
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: fieldBg,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: fieldBorder,
+                          width: _focusNode.hasFocus ? 1.8 : 1.2,
+                        ),
+                        boxShadow: _focusNode.hasFocus
+                            ? [
+                                BoxShadow(
+                                  color: focusGlowColor.withValues(alpha: 0.22),
+                                  blurRadius: 14,
+                                  spreadRadius: 1,
+                                ),
+                              ]
+                            : null,
+                      ),
+                      child: TextField(
+                        controller: _otpController,
+                        focusNode: _focusNode,
+                        keyboardType: TextInputType.text,
+                        textCapitalization: TextCapitalization.none,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        smartDashesType: SmartDashesType.disabled,
+                        smartQuotesType: SmartQuotesType.disabled,
+                        enableInteractiveSelection: true,
+                        textInputAction: TextInputAction.done,
+                        textAlign: TextAlign.center,
+                        autofocus: true,
+                        style: GoogleFonts.jetBrainsMono(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.8,
+                          color: inputTextColor,
+                        ),
+                        cursorColor: focusGlowColor,
+                        decoration: InputDecoration(
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          errorBorder: InputBorder.none,
+                          disabledBorder: InputBorder.none,
+                          filled: false,
+                          counterText: "",
+                          hintText: "Enter or paste code",
+                          hintStyle: GoogleFonts.inter(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                            letterSpacing: 0.2,
+                            color: tipColor,
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        inputFormatters: [
+                          FilteringTextInputFormatter.deny(RegExp(r'\s')),
+                          LengthLimitingTextInputFormatter(32),
+                        ],
+                        onTap: _showKeyboard,
+                        onSubmitted: (_) => _handleVerify(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Copy / Paste / Clear action buttons
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        _actionPill(
+                          icon: Icons.content_paste_go_rounded,
+                          label: "Paste Code",
+                          color: focusGlowColor,
+                          onTap: _isLoading ? null : _pasteFromClipboard,
+                        ),
+                        if (hasText)
+                          _actionPill(
+                            icon: Icons.copy_rounded,
+                            label: "Copy",
+                            color: subtitleColor,
+                            onTap: _isLoading ? null : _copyToClipboard,
+                          ),
+                        if (hasText)
+                          _actionPill(
+                            icon: Icons.close_rounded,
+                            label: "Clear",
+                            color: subtitleColor,
+                            onTap: _isLoading ? null : _clearCode,
+                          ),
+                      ],
+                    ),
+
+                    // Smart 1-tap suggestion chip when clipboard already holds a VTOP code
+                    if (_hasClipboardCode &&
+                        _clipboardCandidate != null &&
+                        _clipboardCandidate != currentCode) ...[
+                      const SizedBox(height: 10),
+                      InkWell(
+                        onTap: () => _applyPastedText(_clipboardCandidate!),
+                        borderRadius: BorderRadius.circular(16),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: focusGlowColor.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: focusGlowColor.withValues(alpha: 0.35),
                             ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.paste_rounded, size: 14, color: focusGlowColor),
-                                const SizedBox(width: 6),
-                                Text(
-                                  "Paste $_clipboardCandidate from clipboard",
-                                  style: GoogleFonts.inter(
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.auto_fix_high_rounded, size: 14, color: focusGlowColor),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  "Use clipboard: $_clipboardCandidate",
+                                  overflow: TextOverflow.ellipsis,
+                                  style: GoogleFonts.jetBrainsMono(
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w600,
                                     color: focusGlowColor,
                                   ),
                                 ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-
-                      // Error message banner
-                      if (_errorMessage != null) ...[
-                        const SizedBox(height: 16),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFEF4444).withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: const Color(0xFFEF4444).withValues(alpha: 0.35),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.error_outline_rounded,
-                                size: 18,
-                                color: Color(0xFFEF4444),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  _errorMessage!,
-                                  style: GoogleFonts.inter(
-                                    fontSize: 12,
-                                    color: const Color(0xFFFCA5A5),
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
                               ),
                             ],
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 24),
-
-                      // Primary Verify Button (High-tech glow & signature theme gradient)
-                      SizedBox(
-                        width: double.infinity,
-                        height: 50,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(14),
-                            gradient: LinearGradient(
-                              colors: gradientColors,
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: gradientColors.first.withValues(alpha: 0.35),
-                                blurRadius: 16,
-                                spreadRadius: 1,
-                                offset: const Offset(0, 4),
-                              ),
-                            ],
-                          ),
-                          child: ElevatedButton(
-                            onPressed: _isLoading ? null : _handleVerify,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.transparent,
-                              foregroundColor: Colors.white,
-                              shadowColor: Colors.transparent,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                            ),
-                            child: _isLoading
-                                ? const SizedBox(
-                                    height: 20,
-                                    width: 20,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2.2,
-                                      color: Colors.white,
-                                    ),
-                                  )
-                                : Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      const Icon(Icons.lock_open_rounded, size: 18),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        "Verify Code",
-                                        style: GoogleFonts.inter(
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w700,
-                                          letterSpacing: 0.2,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
                           ),
                         ),
                       ),
-                      const SizedBox(height: 12),
+                    ],
+                    const SizedBox(height: 14),
 
-                      // Footer Row: Resend Code Timer & Cancel Button
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          // Cancel Button
-                          TextButton(
+                    // Helper hint: case-sensitive
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Container(
+                          width: 5,
+                          height: 5,
+                          decoration: BoxDecoration(
+                            color: hintColor,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            "Case-sensitive (letters, numbers & symbols)",
+                            textAlign: TextAlign.center,
+                            style: GoogleFonts.inter(
+                              fontSize: 11.5,
+                              color: hintColor,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      "Tip: Copy directly from your VTOP email & tap Paste Code (spaces are removed automatically).",
+                      textAlign: TextAlign.center,
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        color: tipColor,
+                        fontStyle: FontStyle.italic,
+                      ),
+                    ),
+
+                    // Info banner (e.g. "Code pasted")
+                    if (_infoMessage != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: focusGlowColor.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: focusGlowColor.withValues(alpha: 0.3)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.check_circle_outline_rounded, size: 16, color: focusGlowColor),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                _infoMessage!,
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  color: isDark ? const Color(0xFFBAE6FD) : titleColor,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+
+                    // Error banner
+                    if (_errorMessage != null) ...[
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEF4444).withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: const Color(0xFFEF4444).withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.error_outline_rounded,
+                              size: 18,
+                              color: Color(0xFFEF4444),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _errorMessage!,
+                                style: GoogleFonts.inter(
+                                  fontSize: 12,
+                                  color: isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C),
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 22),
+
+                    // Primary Verify Button
+                    SizedBox(
+                      width: double.infinity,
+                      height: 50,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          gradient: LinearGradient(
+                            colors: gradientColors,
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: gradientColors.first.withValues(alpha: 0.35),
+                              blurRadius: 16,
+                              spreadRadius: 1,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        child: ElevatedButton(
+                          onPressed: _isLoading ? null : _handleVerify,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.transparent,
+                            foregroundColor: Colors.white,
+                            shadowColor: Colors.transparent,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          child: _isLoading
+                              ? const SizedBox(
+                                  height: 20,
+                                  width: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    const Icon(Icons.lock_open_rounded, size: 18),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      "Verify Code",
+                                      style: GoogleFonts.inter(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: 0.2,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Footer Row: Cancel & Resend Code
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: () {
+                            if (widget.onCancel != null) {
+                              widget.onCancel!();
+                            } else {
+                              Navigator.of(context).pop(null);
+                            }
+                          },
+                          child: Text(
+                            "Cancel",
+                            style: GoogleFonts.inter(
+                              color: subtitleColor,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        Flexible(
+                          child: TextButton.icon(
                             style: TextButton.styleFrom(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                               minimumSize: Size.zero,
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             ),
-                            onPressed: () {
-                              if (widget.onCancel != null) {
-                                widget.onCancel!();
-                              } else {
-                                Navigator.of(context).pop(null);
-                              }
-                            },
-                            child: Text(
-                              "Cancel",
-                              style: GoogleFonts.inter(
-                                color: subtitleColor,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                              ),
+                            onPressed: _canResend && !_isLoading ? _handleResend : null,
+                            icon: Icon(
+                              Icons.refresh_rounded,
+                              size: 15,
+                              color: _canResend
+                                  ? focusGlowColor
+                                  : (isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8)),
                             ),
-                          ),
-
-                          // Resend Code
-                          Flexible(
-                            child: TextButton.icon(
-                              style: TextButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                minimumSize: Size.zero,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              onPressed: _canResend && !_isLoading ? _handleResend : null,
-                              icon: Icon(
-                                Icons.refresh_rounded,
-                                size: 15,
-                                color: _canResend
-                                    ? focusGlowColor
-                                    : (isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8)),
-                              ),
-                              label: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(
-                                  _canResend
-                                      ? "Resend Code"
-                                      : "Resend in ${_resendCountdown}s",
-                                  style: GoogleFonts.inter(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: _canResend
-                                        ? focusGlowColor
-                                        : (isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8)),
-                                  ),
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                _canResend
+                                    ? "Resend Code"
+                                    : "Resend in ${_resendCountdown}s",
+                                style: GoogleFonts.inter(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: _canResend
+                                      ? focusGlowColor
+                                      : (isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8)),
                                 ),
                               ),
                             ),
                           ),
-                        ],
-                      ),
-                    ],
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -758,128 +889,37 @@ class _CyberOtpDialogState extends State<CyberOtpDialog>
     );
   }
 
-  /// Builds an individual segmented OTP digit box with subtle elevation and neon focus glow
-  Widget _buildDigitBox({
-    required int index,
-    required String currentCode,
-    required int activeIndex,
-    required double width,
-    required double height,
-    required bool isDark,
-    required Color accentColor,
-    required bool isDefaultTheme,
+  Widget _actionPill({
+    required IconData icon,
+    required String label,
+    required Color color,
+    required VoidCallback? onTap,
   }) {
-    final hasChar = index < currentCode.length;
-    final char = hasChar ? currentCode[index] : '';
-    final isFocused = _focusNode.hasFocus && index == activeIndex;
-    final isError = _errorMessage != null;
-
-    final boxBg = isDark
-        ? (isFocused
-            ? const Color(0xFF141923)
-            : hasChar
-                ? const Color(0xFF161B24)
-                : const Color(0xFF12151C))
-        : (isFocused
-            ? Colors.white
-            : hasChar
-                ? const Color(0xFFF1F5F9)
-                : const Color(0xFFF8FAFC));
-
-    final boxBorder = isError
-        ? const Color(0xFFEF4444)
-        : isFocused
-            ? accentColor
-            : hasChar
-                ? accentColor.withValues(alpha: 0.45)
-                : (isDark ? const Color(0xFF262C38) : const Color(0xFFCBD5E1));
-
-    final digitColor = isDark ? const Color(0xFFF1F5F9) : const Color(0xFF0F172A);
-
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 200),
-      curve: Curves.easeOutCubic,
-      width: width,
-      height: height,
-      decoration: BoxDecoration(
-        color: boxBg,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: boxBorder,
-          width: isFocused ? 1.8 : 1.2,
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: color.withValues(alpha: 0.28)),
         ),
-        boxShadow: isError
-            ? [
-                BoxShadow(
-                  color: const Color(0xFFEF4444).withValues(alpha: 0.35),
-                  blurRadius: 14,
-                  spreadRadius: 1,
-                ),
-              ]
-            : isFocused
-                ? [
-                    // Neon focus glow using theme accent color
-                    BoxShadow(
-                      color: accentColor.withValues(alpha: 0.4),
-                      blurRadius: 14,
-                      spreadRadius: 1,
-                    ),
-                    BoxShadow(
-                      color: (isDefaultTheme ? const Color(0xFF526DAB) : accentColor)
-                          .withValues(alpha: 0.2),
-                      blurRadius: 22,
-                      spreadRadius: 2,
-                    ),
-                  ]
-                : hasChar
-                    ? [
-                        BoxShadow(
-                          color: isDark
-                              ? Colors.black.withValues(alpha: 0.4)
-                              : Colors.black.withValues(alpha: 0.05),
-                          blurRadius: 6,
-                          offset: const Offset(0, 2),
-                        ),
-                      ]
-                    : [
-                        BoxShadow(
-                          color: isDark
-                              ? Colors.black.withValues(alpha: 0.25)
-                              : Colors.black.withValues(alpha: 0.03),
-                          blurRadius: 4,
-                          offset: const Offset(0, 1),
-                        ),
-                      ],
-      ),
-      child: Center(
-        child: hasChar
-            ? Text(
-                char,
-                style: GoogleFonts.inter(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                  color: digitColor,
-                ),
-              )
-            : isFocused
-                ? FadeTransition(
-                    opacity: _cursorOpacity,
-                    child: Container(
-                      width: 2,
-                      height: 22,
-                      decoration: BoxDecoration(
-                        color: accentColor,
-                        borderRadius: BorderRadius.circular(1),
-                        boxShadow: [
-                          BoxShadow(
-                            color: accentColor.withValues(alpha: 0.8),
-                            blurRadius: 4,
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                : const SizedBox.shrink(),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: color),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: color,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

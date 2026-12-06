@@ -377,6 +377,8 @@ def _analyze_login_response(resp) -> tuple[str, str]:
         "an otp has been sent to your registered",
         "enter the otp sent to",
         "enter the 6-digit otp",
+        "enter the one-time password",
+        "enter the verification code",
         "otp sent to your registered email",
         "otp sent to your mail id",
         "validatesecurityotp",
@@ -594,7 +596,7 @@ class VTOPSession:
         Returns a tuple of (status, detail_message).
         """
         try:
-            clean_otp = str(otp).strip()
+            clean_otp = re.sub(r"\s+", "", str(otp or ""))
             headers = {
                 "X-Requested-With": "XMLHttpRequest",
                 "Accept": "application/json, text/javascript, */*; q=0.01",
@@ -655,7 +657,6 @@ class VTOPSession:
                             self.post_login_csrf = fresh_csrf
                         
                         # Extract REAL registration number
-                        import re
                         reg_match = re.search(r'\b(\d{2}[A-Z]{2,5}\d{3,5})\b', content_html, re.IGNORECASE)
                         if reg_match:
                             real_reg_no = reg_match.group(1).upper()
@@ -716,7 +717,7 @@ class VTOPSession:
                     status = str(data.get("status", "")).upper()
                     msg = data.get("message", "")
                     if status == "SUCCESS":
-                        return ("success", msg or "A fresh 6-digit OTP has been sent to your registered email.")
+                        return ("success", msg or "A fresh verification code has been sent to your registered email.")
                     elif "expire" in msg.lower() or "session" in msg.lower():
                         return ("otp_expired", msg or "Session expired on VTOP. Please log in again to receive a fresh OTP.")
                     return ("failed", msg or "Failed to resend OTP.")
@@ -728,7 +729,7 @@ class VTOPSession:
                     self.csrf_token = fresh_csrf
                 body_lower = resp.text.lower()
                 if "success" in body_lower or "sent" in body_lower or "true" in body_lower:
-                    return ("success", "A fresh 6-digit OTP has been sent to your registered email.")
+                    return ("success", "A fresh verification code has been sent to your registered email.")
             except Exception as e:
                 print(f"Resend urlencoded error: {e}")
 
@@ -742,7 +743,7 @@ class VTOPSession:
                     self.csrf_token = fresh_csrf
                 body_lower = resp2.text.lower()
                 if "success" in body_lower or "sent" in body_lower or "true" in body_lower:
-                    return ("success", "A fresh 6-digit OTP has been sent to your registered email.")
+                    return ("success", "A fresh verification code has been sent to your registered email.")
             except Exception as e:
                 print(f"Resend multipart fallback error: {e}")
 

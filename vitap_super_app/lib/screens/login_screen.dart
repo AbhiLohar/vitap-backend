@@ -553,7 +553,7 @@ class _LoginScreenState extends State<LoginScreen>
       builder: (ctx) {
         return CyberOtpDialog(
           title: "Enter your code",
-          subtitle: "We sent a 6-digit code to verify your VTOP session.",
+          subtitle: "We sent a verification code to your email to verify your VTOP session.",
           accountTag: regController.text.trim(),
           onVerify: (otp) async {
             try {

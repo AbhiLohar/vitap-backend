@@ -9,7 +9,7 @@ class OtpDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     return const CyberOtpDialog(
       title: "Session Expired",
-      subtitle: "Please enter the 6-digit OTP sent to your registered email to continue.",
+      subtitle: "Please enter or paste the verification code sent to your registered email to continue.",
     );
   }
 }
@@ -22,7 +22,7 @@ Future<String?> showReAuthOtpDialog(BuildContext context) {
     barrierColor: Colors.black.withValues(alpha: 0.8),
     builder: (context) => const CyberOtpDialog(
       title: "Session Expired",
-      subtitle: "Please enter the 6-digit OTP sent to your registered email to continue.",
+      subtitle: "Please enter or paste the verification code sent to your registered email to continue.",
     ),
   );
 }
