@@ -1,9 +1,9 @@
 {
-  "version": "1.1.2",
-  "versionCode": 13,
-  "title": "Version 1.1.2 - Outing Fix, Mess Menu, Clear Errors & Contrast Polish",
-  "notes": "• Fixed Outing Application & Rejection Reasons: Improved VTOP form scraping, spacing-safe time/place matching, JS/HTML error extraction, and session retry\n• Fixed Mess Menu Excel Parser: Eliminated MESS TIMINGS legend shifts, cross-day leakage, duplicate cycles, and leaked instruction rows\n• Clear Plain-English Errors: Replaced technical codes/exceptions with understandable error messages across all screens & updates\n• UI Contrast Overhaul: Fixed unreadable dark-navy course codes, totals, badges, and buttons across Light, Dark, Nightfall & Sakura themes",
-  "apkUrl": "https://github.com/AbhiLohar/vitap-backend/releases/download/v1.1.2/app-release.apk",
-  "releaseUrl": "https://github.com/AbhiLohar/vitap-backend/releases/tag/v1.1.2",
-  "publishedAt": "2026-11-28T18:45:00Z"
+  "version": "1.1.3",
+  "versionCode": 14,
+  "title": "Version 1.1.3 - Text & Symbol OTP + Quick Copy/Paste",
+  "notes": "• New VTOP OTP Format Support: Accepts mixed uppercase/lowercase letters, digits, and special characters (like f=mMM$?M4p)\n• Easy Copy & Paste: Copy directly from your VTOP email (even with spaces) and tap 1-tap Paste Code, Copy, or Clear\n• Auto-Clipboard Detection: Automatically detects copied VTOP codes when switching back from your email app\n• Backend OTP Parsing Fix: Normalizes whitespace safely while preserving case sensitivity and symbols",
+  "apkUrl": "https://github.com/AbhiLohar/vitap-backend/releases/download/v1.1.3/app-release.apk",
+  "releaseUrl": "https://github.com/AbhiLohar/vitap-backend/releases/tag/v1.1.3",
+  "publishedAt": "2026-12-06T18:35:00Z"
 }
