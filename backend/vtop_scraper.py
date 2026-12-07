@@ -263,22 +263,81 @@ def _find_captcha_b64(html: str) -> str:
     return ""
 
 
+def _extract_login_error_and_visible_text(html: str) -> tuple[str, str]:
+    """Extract visible alert error text and normalized visible page text (no script/style/modals)."""
+    from bs4 import Comment
+
+    soup = BeautifulSoup(html, "lxml")
+
+    def _is_hidden_or_modal(el) -> bool:
+        for parent in [el, *el.parents]:
+            classes = parent.get("class") or []
+            if "modal" in classes or parent.get("id") == "sessionExpireCheckForm":
+                return True
+            style = (parent.get("style") or "").replace(" ", "").lower()
+            if "display:none" in style or "visibility:hidden" in style:
+                return True
+        return False
+
+    error_msg = ""
+    # Prefer explicit alert roles and error containers before generic .text-danger (e.g. eye icon / hidden modal)
+    for sel in [
+        "[role='alert']",
+        "#errMsg",
+        "#errorMsg",
+        ".alert-danger",
+        ".error-msg",
+        "#otpErrorMsg",
+        ".text-danger.text-center",
+        ".alert",
+        "p.text-danger",
+        "span.text-danger",
+        "div.text-danger",
+        ".text-danger",
+    ]:
+        for el in soup.select(sel):
+            if _is_hidden_or_modal(el):
+                continue
+            candidate = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+            if not candidate:
+                continue
+            cand_lower = candidate.lower()
+            if cand_lower in ("session timed out", "sorry !!! session timed out"):
+                continue
+            error_msg = candidate
+            break
+        if error_msg:
+            break
+
+    # Strip non-visible blocks so inline JS strings (e.g. OTP 'Max attempts exceeded' or '/vtop/validateSecurityOtp')
+    # never pollute login error or OTP detection.
+    for tag in soup(["script", "style", "noscript"]):
+        tag.decompose()
+    for modal in soup.select(".modal, #sessionExpireCheckForm"):
+        modal.decompose()
+    for comment in soup.find_all(string=lambda s: isinstance(s, Comment)):
+        comment.extract()
+
+    visible_text_lower = re.sub(r"\s+", " ", soup.get_text(" ", strip=True)).strip().lower()
+    return error_msg, visible_text_lower
+
+
 def _find_login_error(html: str) -> str:
     """Extract login error message from error page."""
-    soup = BeautifulSoup(html, "lxml")
-    for sel in ["#errMsg", "#errorMsg", ".alert-danger", ".alert", ".error-msg", "p.text-danger", "span.text-danger", ".text-danger", "#otpErrorMsg"]:
-        el = soup.select_one(sel)
-        if el and el.get_text(strip=True):
-            err_text = el.get_text(strip=True)
-            if "captcha" in err_text.lower():
-                return "Invalid Captcha"
-            return err_text
-            
-    text = soup.get_text(separator=" ", strip=True)
-    text_lower = text.lower()
+    error_msg, text_lower = _extract_login_error_and_visible_text(html)
+    if error_msg:
+        if "captcha" in error_msg.lower():
+            return "Invalid Captcha"
+        return error_msg
+
     if "invalid captcha" in text_lower or "captcha does not match" in text_lower:
         return "Invalid Captcha"
-    if "maximum fail attempts" in text_lower or "account locked" in text_lower:
+    if (
+        "maximum fail attempts" in text_lower
+        or "maximum failed attempts" in text_lower
+        or "account locked" in text_lower
+        or "account is locked" in text_lower
+    ):
         return "Account locked: Maximum fail attempts reached. Please use Forgot Password."
     if "invalid" in text_lower and ("user" in text_lower or "password" in text_lower or "credential" in text_lower):
         return "Invalid Credentials"
@@ -286,8 +345,8 @@ def _find_login_error(html: str) -> str:
         return "User Id Not Available"
     if "incorrect password" in text_lower or "password does not match" in text_lower:
         return "Incorrect Password"
-        
-    return f"Unknown Error: {text[:100]}"
+
+    return f"Unknown Error: {text_lower[:100]}"
 
 
 def _analyze_login_response(resp) -> tuple[str, str]:
@@ -302,51 +361,41 @@ def _analyze_login_response(resp) -> tuple[str, str]:
       - 'retry': Transient session drop / Tomcat 404 / redirect back to login without error.
       - 'unknown': Truly unrecognized error page.
     """
-    import re
     final_url = str(resp.url).lower()
     html = resp.text
-    text_lower = html.lower()
-    
+
     # 1. Success check
     if "/vtop/content" in final_url or ROUTES.get("content", "/vtop/content") in final_url:
         return "success", "Login successful"
-        
+
     soup = BeautifulSoup(html, "lxml")
-    
-    # Extract error message from alert/error elements
-    error_msg = ""
-    for sel in [
-        ".alert", "#errMsg", "#errorMsg", ".alert-danger", ".error-msg",
-        "p.text-danger", "span.text-danger", "div.text-danger", ".text-danger",
-        "#otpErrorMsg"
-    ]:
-        el = soup.select_one(sel)
-        if el and el.get_text(strip=True):
-            error_msg = el.get_text(strip=True)
-            break
-            
+    error_msg, visible_text_lower = _extract_login_error_and_visible_text(html)
     err_lower = error_msg.lower()
-    
-    # 2. Account Locked / Max Attempts (PRIORITY: Stop immediately to avoid further locking)
+
+    # 2. Account Locked / Max Attempts (Check ONLY visible alert/page text — NEVER inline JS comments/scripts!)
     locked_indicators = [
         "maximum fail attempts reached",
         "maximum failed attempts",
         "account locked",
         "account is locked",
-        "max attempt",
+        "account has been locked",
     ]
-    if any(k in err_lower or k in text_lower for k in locked_indicators):
+    if any(k in err_lower or k in visible_text_lower for k in locked_indicators):
         return "account_locked", "Account locked due to maximum failed attempts. Please use Forgot Password on VTOP."
 
     # 3. Invalid Credentials (WRONG PASSWORD / WRONG USERNAME / NOT FOUND)
     # Stop immediately! Do NOT retry in a loop!
     credential_indicators = [
+        "invalid username/password",
+        "invalid username / password",
+        "invalid username or password",
         "invalid user id / password",
         "invalid user id/password",
         "invalid user id",
         "invalid user",
         "invalid password",
         "invalid credential",
+        "invalid login",
         "user id not available",
         "user id does not exist",
         "user not found",
@@ -356,23 +405,30 @@ def _analyze_login_response(resp) -> tuple[str, str]:
         "bad credentials",
         "check user id and password",
     ]
-    if any(ind in err_lower for ind in credential_indicators) or \
-       (any(ind in text_lower for ind in credential_indicators) and "invalid captcha" not in err_lower):
+    if any(ind in err_lower for ind in credential_indicators) or (
+        any(ind in visible_text_lower for ind in credential_indicators)
+        and "invalid captcha" not in err_lower
+    ):
         clean_msg = error_msg if error_msg else "Invalid Username or Password. Please check your credentials and try again."
         return "invalid_credentials", clean_msg
 
     # 4. Invalid Captcha (The ONLY error that should trigger a retry!)
     if "invalid captcha" in err_lower or "captcha does not match" in err_lower or "captcha expired" in err_lower:
         return "invalid_captcha", "Invalid captcha"
-    if "invalid captcha" in text_lower and not any(ind in text_lower for ind in credential_indicators):
+    if "invalid captcha" in visible_text_lower and not any(ind in visible_text_lower for ind in credential_indicators):
         return "invalid_captcha", "Invalid captcha"
 
-    # 5. Genuine OTP check (Strict criteria: NEVER match generic 'otp' substring in page text)
+    # 5. Genuine OTP check (Strict criteria: NEVER match endpoint URLs inside inline <script>!)
     has_otp_js = bool(re.search(r'var\s+securityOtpPending\s*=\s*(true|\'true\'|\"true\")', html, re.IGNORECASE))
     has_otp_sent_at = bool(re.search(r'var\s+otpSentAt\s*=\s*\d+', html))
-    has_otp_input = bool(soup.find("input", {"name": "otpCode"}) or soup.find(id="otpCode") or soup.find(id="securityOtpCode") or soup.find(id="otpContent"))
+    has_otp_input = bool(
+        soup.find("input", {"name": "otpCode"})
+        or soup.find(id="otpCode")
+        or soup.find(id="securityOtpCode")
+        or soup.find(id="otpContent")
+    )
     has_otp_url = "/vtop/otp" in final_url or "twofactor" in final_url
-    has_otp_phrase = any(phrase in text_lower for phrase in [
+    has_otp_phrase = any(phrase in visible_text_lower for phrase in [
         "otp has been sent to your registered",
         "an otp has been sent to your registered",
         "enter the otp sent to",
@@ -381,15 +437,13 @@ def _analyze_login_response(resp) -> tuple[str, str]:
         "enter the verification code",
         "otp sent to your registered email",
         "otp sent to your mail id",
-        "validatesecurityotp",
-        "resendsecurityotp",
     ])
-    
+
     if has_otp_js or has_otp_sent_at or has_otp_input or has_otp_url or has_otp_phrase:
         return "otp_required", "OTP required"
 
     # 6. Tomcat 404 / Session drop
-    if resp.status_code == 404 or "http status 404" in text_lower or "apache tomcat" in text_lower:
+    if resp.status_code == 404 or "http status 404" in visible_text_lower or "apache tomcat" in visible_text_lower:
         return "retry", "Tomcat 404 error"
 
     # 7. Landed back on /vtop/login or /vtop/login/error
@@ -441,8 +495,13 @@ class VTOPSession:
             print(f"Initial setup failed: {e}")
             raise Exception("Could not reach VTOP. Please try again later.")
 
-        for attempt in range(max_retries):
-            print(f"Login attempt {attempt + 1}/{max_retries} for {username[:5]}****")
+        recaptcha_skips = 0
+        redirect_retries = 0
+        post_attempts = 0
+        total_loops = max_retries + 12
+
+        for attempt in range(total_loops):
+            print(f"Login step {attempt + 1} (post={post_attempts}/{max_retries}) for {username[:5]}****")
             try:
                 # Get current login page to ensure we have fresh CSRF and Captcha
                 resp = await self.client.get(ROUTES["login"])
@@ -454,12 +513,14 @@ class VTOPSession:
                     self.csrf_token = current_csrf
                 
                 # Check if VTOP assigned Google ReCaptcha (captchaType=2) or Image (captchaType=1)
-                import re as regex
-                m = regex.search(r'var\s+captchaType\s*=\s*(\d+)', resp.text)
+                m = re.search(r'var\s+captchaType\s*=\s*(\d+)', resp.text)
                 c_type = m.group(1) if m else "unknown"
                 
                 if c_type == "2":
-                    print(f"VTOP requested Google reCaptcha, refreshing session... (attempt {attempt + 1})")
+                    recaptcha_skips += 1
+                    print(f"VTOP requested Google reCaptcha, refreshing session... (skip {recaptcha_skips})")
+                    if recaptcha_skips > 15:
+                        raise Exception("VTOP kept assigning Google reCAPTCHA. Please try again in a moment.")
                     # Must re-initialize
                     try:
                         resp = await self.client.get(ROUTES["open_page"])
@@ -489,6 +550,7 @@ class VTOPSession:
                 print(f"Captcha solved: {solved}")
                 
                 # Submit login
+                post_attempts += 1
                 login_data = {
                     "_csrf": self.csrf_token,
                     "username": self.registration_number,
@@ -500,7 +562,7 @@ class VTOPSession:
                 
                 # Analyze login response systematically
                 category, detail = _analyze_login_response(resp)
-                print(f"Login attempt {attempt + 1} analysis: category='{category}', detail='{detail}'")
+                print(f"Login attempt {post_attempts} analysis: category='{category}', detail='{detail}'")
                 
                 # 1. Successful login
                 if category == "success":
@@ -512,8 +574,7 @@ class VTOPSession:
                         content_html = content_resp.text
                         self.post_login_csrf = _find_csrf(content_html)
                     
-                    import re
-                    reg_match = re.search(r'\b(\d{2}[A-Z]{2,4}\d{3,5})\b', content_html, re.IGNORECASE)
+                    reg_match = re.search(r'\b(\d{2}[A-Z]{2,5}\d{3,5})\b', content_html, re.IGNORECASE)
                     if reg_match:
                         real_reg_no = reg_match.group(1).upper()
                         print(f"Extracted actual Registration Number: {real_reg_no} (Login ID used: {self.registration_number})")
@@ -544,16 +605,18 @@ class VTOPSession:
                     
                 # 5. Invalid captcha — retry with fresh captcha
                 elif category == "invalid_captcha":
-                    print(f"Login attempt {attempt + 1}: Invalid captcha, retrying with fresh captcha...")
+                    print(f"Login attempt {post_attempts}: Invalid captcha, retrying with fresh captcha...")
                     self.csrf_token = _find_csrf(resp.text)
+                    if post_attempts >= max_retries:
+                        break
                     await asyncio.sleep(0.1)
                     continue
                     
                 # 6. Transient state / Tomcat 404 / clean redirect
                 elif category == "retry":
-                    print(f"Transient session state ({detail}), attempt {attempt + 1}/{max_retries}")
-                    if attempt >= 4:
-                        # If multiple attempts land on login page without captcha error, credentials rejected
+                    redirect_retries += 1
+                    print(f"Transient session state ({detail}), redirect retry {redirect_retries}/4 (post={post_attempts})")
+                    if redirect_retries >= 4:
                         print("Multiple login redirects without captcha error: stopping to prevent account lock.")
                         return "invalid_credentials"
                     try:
@@ -568,22 +631,23 @@ class VTOPSession:
                     
                 # 7. Unrecognized response
                 else:
+                    redirect_retries += 1
                     print(f"Unknown login response: {detail}")
-                    if attempt >= 2:
+                    if redirect_retries >= 3:
                         return "invalid_credentials"
                     await asyncio.sleep(0.1)
                     continue
                     
             except httpx.RequestError as e:
                 print(f"Network error: {e}")
-                if attempt == max_retries - 1:
-                    raise Exception(f"Connection failed after {max_retries} attempts")
+                if post_attempts >= max_retries or attempt == total_loops - 1:
+                    raise Exception(f"Connection failed after {post_attempts} attempts")
                 await asyncio.sleep(0.2)
             except Exception as e:
-                if "Login failed" in str(e):
+                if "Login failed" in str(e) or "reCAPTCHA" in str(e):
                     raise
                 print(f"Unexpected error: {e}")
-                if attempt == max_retries - 1:
+                if attempt == total_loops - 1:
                     raise
                 await asyncio.sleep(0.1)
         
@@ -669,8 +733,8 @@ class VTOPSession:
                     return ("success", "OTP verified successfully")
                 elif raw_status == "INVALID":
                     return ("invalid_otp", message or "Invalid OTP code. Please check your latest email and try again.")
-                elif raw_status == "EXPIRED":
-                    return ("otp_expired", message or "OTP has expired. Please tap 'Resend code' to get a fresh code.")
+                elif raw_status in ("EXPIRED", "MAX_ATTEMPTS", "NO_OTP"):
+                    return ("otp_expired", message or "OTP has expired or reached max attempts. Please tap 'Resend Code' to get a fresh code.")
                 else:
                     msg_lower = str(message).lower()
                     if any(k in msg_lower for k in ["expire", "timeout", "timed out", "session expired"]):
