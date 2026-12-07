@@ -41,8 +41,8 @@ class UpdateService {
   static const String repoName = "vitap-backend";
 
   // Central compile-time version for this app release
-  static const String currentAppVersion = "1.1.3";
-  static const int currentVersionCode = 14;
+  static const String currentAppVersion = "1.1.4";
+  static const int currentVersionCode = 15;
   static const String fallbackVersion = currentAppVersion;
 
   // Native Android package installer channel

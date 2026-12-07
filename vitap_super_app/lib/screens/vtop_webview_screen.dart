@@ -266,33 +266,60 @@ class _VtopWebViewScreenState extends State<VtopWebViewScreen> {
         }
 
         String bodyLower = submitResp.body.toLowerCase();
+        String visibleLower = bodyLower
+            .replaceAll(RegExp(r'<script\b[^>]*>[\s\S]*?</script>'), ' ')
+            .replaceAll(RegExp(r'<style\b[^>]*>[\s\S]*?</style>'), ' ')
+            .replaceAll(RegExp(r'<!--[\s\S]*?-->'), ' ')
+            .replaceAll(RegExp(r'<[^>]+>'), ' ')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
 
         // ── Step 6: Check login result ──
-        
+
         // 404 / Tomcat error — session corrupted
-        if (submitResp.statusCode == 404 || bodyLower.contains("apache tomcat") || bodyLower.contains("http status 404")) {
+        if (submitResp.statusCode == 404 ||
+            visibleLower.contains("apache tomcat") ||
+            visibleLower.contains("http status 404")) {
           debugPrint('VTOP returned 404 (session expired). Re-initializing...');
           await Future.delayed(const Duration(milliseconds: 500));
           continue;
         }
 
+        // Real account lock — stop immediately to avoid further lockouts
+        if (visibleLower.contains("maximum fail attempts") ||
+            visibleLower.contains("maximum failed attempts") ||
+            visibleLower.contains("account locked") ||
+            visibleLower.contains("account is locked")) {
+          throw Exception("Account locked due to maximum failed attempts. Please use Forgot Password on VTOP.");
+        }
+
         // Invalid captcha — just retry
-        if (bodyLower.contains("invalid captcha")) {
+        if (visibleLower.contains("invalid captcha") ||
+            visibleLower.contains("captcha does not match")) {
           debugPrint('Invalid Captcha. Retrying...');
           await Future.delayed(const Duration(milliseconds: 300));
           continue;
         }
 
         // Bad credentials — fatal, stop trying
-        if (bodyLower.contains("invalid credentials") || 
-            bodyLower.contains("user id not available") ||
-            bodyLower.contains("invalid loginid/password") ||
-            bodyLower.contains("invalid  username/password")) {
+        if (visibleLower.contains("invalid credentials") ||
+            visibleLower.contains("user id not available") ||
+            visibleLower.contains("invalid loginid/password") ||
+            visibleLower.contains("invalid username/password") ||
+            visibleLower.contains("invalid username / password") ||
+            visibleLower.contains("incorrect password")) {
           throw Exception("Invalid username or password.");
         }
 
-        // OTP required — that's still a successful login!
-        if (bodyLower.contains("otp") && (bodyLower.contains("sent") || bodyLower.contains("verify"))) {
+        // OTP required — verify real OTP indicators (never generic inline JS text)
+        final bool hasOtpJs = RegExp(
+          r'''var\s+securityotppending\s*=\s*(?:true|'true'|"true")''',
+        ).hasMatch(bodyLower) ||
+            RegExp(r'var\s+otpsentat\s*=\s*\d+').hasMatch(bodyLower);
+        if (hasOtpJs ||
+            visibleLower.contains("enter the one-time password") ||
+            visibleLower.contains("enter the verification code") ||
+            visibleLower.contains("otp sent to your registered")) {
           debugPrint('Login success — OTP required');
           loginSuccess = true;
           // Update CSRF from OTP page
